@@ -20,7 +20,8 @@ All in `ClipCascade_Mobile/src/android/app/src/main/java/com/clipcascade/` plus 
   If sync is on but stuck (does not answer the `echo` ping for 2 checks, or no "✅ Connected" for 10 min while the
   phone has internet) it kills the app process; Android brings the service back and sync restarts. Kills are spaced
   0, 30, 60, 120 min while it stays stuck (counter in SharedPreferences `auto_sync_watchdog`, reset on connect).
-  It also asks Android to rebind the OTP notification listener if it got detached. The app UI checks for a live service for ~3.5 s after opening and would stop a run started
+  It also asks Android to rebind the OTP notification listener if it got detached.
+  The app UI checks for a live service for ~3.5 s after opening and would stop a run started
   in that window, so the headless start is delayed by 10 s.
 - `OtpNotificationListener.kt` + `OtpExtractor.kt`: notification-access service. Only for the default SMS app:
   if the SMS contains a one-time code it copies it to the clipboard (marked sensitive) and hands it straight to sync
