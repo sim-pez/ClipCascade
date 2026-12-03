@@ -21,11 +21,15 @@ class AutoSyncAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "AutoSyncA11y"
         private const val CHECK_INTERVAL_MS = 60_000L
-        private const val RETRY_GAP_MS = 45_000L
+        // Wait between restart attempts while sync keeps failing (server down,
+        // wrong password...), so the app does not jump to the front every minute.
+        private val RETRY_GAPS_MS = longArrayOf(0L, 2 * 60_000L, 5 * 60_000L, 15 * 60_000L, 30 * 60_000L)
         // The app UI checks for a live service for ~3.5 s after opening and would
         // stop a run started during that window, so wait for it to finish.
         private const val HEADLESS_DELAY_MS = 10_000L
         private const val RETURN_HOME_AFTER_MS = 3_000L
+        // If no log dialog shows up (permission already granted), leave the app anyway.
+        private const val LEAVE_APP_AFTER_MS = 30_000L
         private val DIALOG_PACKAGES = setOf(
             "android",
             "com.android.systemui",
@@ -36,6 +40,7 @@ class AutoSyncAccessibilityService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var lastStartAttempt = 0L
+    private var failedAttempts = 0
     private var returnHomeDeadline = 0L
 
     private val periodicCheck = object : Runnable {
@@ -62,14 +67,25 @@ class AutoSyncAccessibilityService : AccessibilityService() {
 
     private fun ensureSyncRunning() {
         try {
-            if (ServiceRunRegistry.currentId() != null) return
+            if (ServiceRunRegistry.currentId() != null) {
+                failedAttempts = 0
+                lastStartAttempt = 0L
+                return
+            }
             val user = getSystemService(Context.USER_SERVICE) as UserManager
             if (!user.isUserUnlocked) return
             val now = System.currentTimeMillis()
-            if (now - lastStartAttempt < RETRY_GAP_MS) return
+            val gap = RETRY_GAPS_MS[minOf(failedAttempts, RETRY_GAPS_MS.size - 1)]
+            if (now - lastStartAttempt < gap) return
             val bridge = AsyncStorageBridge(applicationContext)
-            if (!bridge.isSyncRequested()) return
+            if (!bridge.isSyncRequested()) {
+                failedAttempts = 0
+                lastStartAttempt = 0L
+                return
+            }
             if (bridge.getValue("server_url").isNullOrEmpty()) return
+            // Sync is still off after a previous attempt: that attempt failed.
+            if (lastStartAttempt != 0L) failedAttempts++
             lastStartAttempt = now
 
             Log.i(TAG, "Sync is not running, restarting it")
@@ -89,6 +105,13 @@ class AutoSyncAccessibilityService : AccessibilityService() {
                     Log.e(TAG, "Could not start sync", e)
                 }
             }, HEADLESS_DELAY_MS)
+            handler.postDelayed({
+                if (returnHomeDeadline != 0L &&
+                    rootInActiveWindow?.packageName?.toString() == packageName) {
+                    returnHomeDeadline = 0L
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                }
+            }, LEAVE_APP_AFTER_MS)
         } catch (e: Exception) {
             Log.e(TAG, "Sync check failed", e)
         }

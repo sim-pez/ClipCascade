@@ -13,6 +13,8 @@ object ClipboardObservations {
     private var revision = 0L
     private var shareAcceptedAt = 0L
     private val ownWrites = LinkedHashSet<String>()
+    // Content already sent by deliverDirect: the next real read of it is not new.
+    private var direct: ClipboardContent? = null
 
     data class Update(val content: ClipboardContent, val revision: String, val isEcho: Boolean) {
         fun toMap(): WritableMap = content.toMap().apply {
@@ -59,6 +61,9 @@ object ClipboardObservations {
         val snapshot = Snapshot(content, timestamp)
         if (snapshot == previous) return null
         previous = snapshot
+        val alreadySent = direct != null && content == direct
+        direct = null
+        if (alreadySent) { revision++; return null }
         revision++
         // Sharing may reach onCreate before Android grants clipboard access.
         // A later focused reread of an older item is still only a baseline.
@@ -66,5 +71,15 @@ object ClipboardObservations {
         val ownWrite = clip.description.extras?.getString(OWN_WRITE_KEY)
         val isEcho = ownWrite != null && ownWrites.remove(ownWrite)
         return content?.let { Update(it, revision.toString(), isEcho) }
+    }
+
+    /** Content this app put on the clipboard itself (e.g. a one-time code), sent without reading it back. */
+    @Synchronized
+    fun observeDirect(clip: ClipData, resolver: ContentResolver): Update? {
+        val content = ClipboardContent.fromClipboard(clip, resolver) ?: return null
+        previous = Snapshot(content, null)
+        direct = content
+        revision++
+        return Update(content, revision.toString(), false)
     }
 }

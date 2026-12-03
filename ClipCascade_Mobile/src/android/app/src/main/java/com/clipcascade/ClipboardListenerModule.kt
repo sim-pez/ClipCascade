@@ -32,6 +32,23 @@ class ClipboardListenerModule(reactContext: ReactApplicationContext) : ReactCont
 
     // Each reader owns its cancellation and process. A previous thread must
     // never destroy the process created by a later monitoring session.
+    companion object {
+        @Volatile private var active: ClipboardListenerModule? = null
+
+        /**
+         * Sends a clip this app has just set straight to sync. Android does not let a
+         * background app read the clipboard back (e.g. with the phone locked).
+         */
+        fun deliverOwnClip(clip: android.content.ClipData) {
+            val module = active ?: return
+            ClipboardObservations.observeDirect(clip, module.reactApplicationContext.contentResolver)
+                ?.let {
+                    PendingShares.clear()
+                    module.sendEventToJS(it.toMap())
+                }
+        }
+    }
+
     private class LogcatReader {
         @Volatile var stopped = false
         @Volatile var process: Process? = null
@@ -71,6 +88,7 @@ class ClipboardListenerModule(reactContext: ReactApplicationContext) : ReactCont
         }
         clipboardManager.addPrimaryClipChangedListener(listener)
         isListening = true
+        active = this
 
         // 2) Logcat monitoring
         if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P &&
@@ -129,6 +147,7 @@ class ClipboardListenerModule(reactContext: ReactApplicationContext) : ReactCont
     }
 
     private fun stopClipboardListener() {
+        if (active === this) active = null
         // 1) Remove clipboard listener
         listener?.let {
             clipboardManager.removePrimaryClipChangedListener(it)

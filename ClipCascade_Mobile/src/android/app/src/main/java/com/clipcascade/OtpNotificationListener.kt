@@ -6,14 +6,15 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.PersistableBundle
+import android.provider.Telephony
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 
 /**
  * Optional: active only if the user grants notification access.
- * Looks for a one-time code in each new notification and copies it to the clipboard.
- * Nothing is stored or sent from here (the normal sync then handles the copy).
+ * Looks for a one-time code in new SMS notifications and copies it to the clipboard,
+ * then hands it to sync directly (with the phone locked the app cannot read it back).
  */
 class OtpNotificationListener : NotificationListenerService() {
     private var lastCode: String? = null
@@ -21,8 +22,8 @@ class OtpNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
-        if (sbn.packageName == packageName) return
         try {
+            if (sbn.packageName != smsPackage()) return
             val extras = sbn.notification?.extras ?: return
             val text = buildString {
                 for (key in listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT,
@@ -45,9 +46,14 @@ class OtpNotificationListener : NotificationListenerService() {
                 }
             }
             clipboard.setPrimaryClip(clip)
+            ClipboardListenerModule.deliverOwnClip(clip)
             Log.i("OtpListener", "Copied one-time code (${code.length} digits)")
         } catch (e: Exception) {
             Log.e("OtpListener", "Could not read notification", e)
         }
     }
+
+    // Only SMS: chat messages often contain "code" or "PIN" next to unrelated numbers.
+    private fun smsPackage(): String =
+        Telephony.Sms.getDefaultSmsPackage(this) ?: "com.google.android.apps.messaging"
 }
