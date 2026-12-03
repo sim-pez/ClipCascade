@@ -4,6 +4,7 @@ package com.clipcascade
 import android.app.Notification
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.os.PersistableBundle
 import android.provider.Telephony
@@ -17,6 +18,32 @@ import android.util.Log
  * then hands it to sync directly (with the phone locked the app cannot read it back).
  */
 class OtpNotificationListener : NotificationListenerService() {
+    companion object {
+        @Volatile var connected = false
+            private set
+
+        // Android sometimes unbinds the listener (after an update, under memory pressure)
+        // and does not bind it again by itself.
+        fun rebind(context: Context) {
+            try {
+                requestRebind(ComponentName(context, OtpNotificationListener::class.java))
+            } catch (e: Exception) {
+                Log.e("OtpListener", "Could not ask to rebind", e)
+            }
+        }
+    }
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        connected = true
+    }
+
+    override fun onListenerDisconnected() {
+        connected = false
+        super.onListenerDisconnected()
+        rebind(this)
+    }
+
     private var lastCode: String? = null
     private var lastTime = 0L
 

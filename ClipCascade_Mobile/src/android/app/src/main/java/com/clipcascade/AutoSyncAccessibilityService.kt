@@ -4,9 +4,14 @@ package com.clipcascade
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
 import android.os.UserManager
+import androidx.core.app.NotificationManagerCompat
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -14,7 +19,10 @@ import android.view.accessibility.AccessibilityNodeInfo
 /**
  * Optional helper, active only if the user turns it on in Accessibility settings.
  * 1. Restarts sync after a reboot or if the app process died.
+ *    If sync is on but stuck (not answering, or offline from the server for long while
+ *    the phone has internet), it restarts the whole app process.
  * 2. Accepts the system "log access" dialog, only when it is about this app.
+ * 3. Asks Android to reconnect the SMS code listener if it got detached.
  * It reads nothing else and sends nothing anywhere.
  */
 class AutoSyncAccessibilityService : AccessibilityService() {
@@ -30,6 +38,13 @@ class AutoSyncAccessibilityService : AccessibilityService() {
         private const val RETURN_HOME_AFTER_MS = 3_000L
         // If no log dialog shows up (permission already granted), leave the app anyway.
         private const val LEAVE_APP_AFTER_MS = 30_000L
+        // Sync counts as stuck after this long without a server connection (phone online).
+        private const val MAX_DISCONNECTED_MS = 10 * 60_000L
+        // Checks in a row in which the sync code did not answer before it counts as stuck.
+        private const val MAX_MISSED_PONGS = 2
+        // Wait between process restarts while sync stays stuck (server down...).
+        private val KILL_GAPS_MS = longArrayOf(0L, 30 * 60_000L, 60 * 60_000L, 120 * 60_000L)
+        private const val PREFS = "auto_sync_watchdog"
         private val DIALOG_PACKAGES = setOf(
             "android",
             "com.android.systemui",
@@ -42,10 +57,14 @@ class AutoSyncAccessibilityService : AccessibilityService() {
     private var lastStartAttempt = 0L
     private var failedAttempts = 0
     private var returnHomeDeadline = 0L
+    private var lastHealthy = 0L
+    private var pingSent = false
+    private var missedPongs = 0
 
     private val periodicCheck = object : Runnable {
         override fun run() {
             ensureSyncRunning()
+            ensureOtpListenerBound()
             handler.postDelayed(this, CHECK_INTERVAL_MS)
         }
     }
@@ -70,8 +89,12 @@ class AutoSyncAccessibilityService : AccessibilityService() {
             if (ServiceRunRegistry.currentId() != null) {
                 failedAttempts = 0
                 lastStartAttempt = 0L
+                checkRunHealthy()
                 return
             }
+            lastHealthy = 0L
+            pingSent = false
+            missedPongs = 0
             val user = getSystemService(Context.USER_SERVICE) as UserManager
             if (!user.isUserUnlocked) return
             val now = System.currentTimeMillis()
@@ -114,6 +137,63 @@ class AutoSyncAccessibilityService : AccessibilityService() {
             }, LEAVE_APP_AFTER_MS)
         } catch (e: Exception) {
             Log.e(TAG, "Sync check failed", e)
+        }
+    }
+
+    private fun checkRunHealthy() {
+        val bridge = AsyncStorageBridge(applicationContext)
+        val now = SystemClock.elapsedRealtime()
+        // The running sync answers "ping" with "pong" within a second.
+        if (pingSent && bridge.getValue("echo") == "ping") missedPongs++ else missedPongs = 0
+        bridge.setValue("echo", "ping")
+        pingSent = true
+        if (missedPongs >= MAX_MISSED_PONGS) {
+            restartProcess("sync is not responding")
+            return
+        }
+        val status = bridge.getValue("wsStatusMessage") ?: ""
+        if (status.startsWith("✅ Connected")) {
+            lastHealthy = now
+            val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (prefs.getInt("kills", 0) != 0) prefs.edit().putInt("kills", 0).apply()
+            return
+        }
+        // Offline phone: a restart would not help.
+        if (lastHealthy == 0L || !hasInternet()) {
+            lastHealthy = now
+            return
+        }
+        if (now - lastHealthy >= MAX_DISCONNECTED_MS) restartProcess("no server connection for 10 minutes")
+    }
+
+    private fun hasInternet(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    // Killing the process ends the stuck run; Android brings this service back
+    // (as after a crash) and the normal restart above starts sync again.
+    private fun restartProcess(reason: String) {
+        val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val kills = prefs.getInt("kills", 0)
+        val gap = KILL_GAPS_MS[minOf(kills, KILL_GAPS_MS.size - 1)]
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong("last_kill", 0L) < gap) return
+        prefs.edit().putInt("kills", kills + 1).putLong("last_kill", now).commit()
+        Log.w(TAG, "Restarting the app: $reason")
+        Process.killProcess(Process.myPid())
+    }
+
+    // ---- 3. SMS code listener ---------------------------------------------
+
+    private fun ensureOtpListenerBound() {
+        try {
+            if (OtpNotificationListener.connected) return
+            if (packageName !in NotificationManagerCompat.getEnabledListenerPackages(this)) return
+            OtpNotificationListener.rebind(this)
+        } catch (e: Exception) {
+            Log.e(TAG, "Listener check failed", e)
         }
     }
 

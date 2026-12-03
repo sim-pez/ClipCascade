@@ -16,7 +16,11 @@ All in `ClipCascade_Mobile/src/android/app/src/main/java/com/clipcascade/` plus 
   `ACCESSIBILITY_START` event handled in `HeadlessTask.js`), and presses "Allow one-time access" on the system
   log-access dialog (`com.android.systemui` `LogAccessDialogActivity`) only when the dialog is about ClipCascade.
   It checks every 60 s; while sync keeps failing the attempts slow down (2, 5, 15, 30 min). If no log dialog shows,
-  it goes back to the home screen after 30 s. The app UI checks for a live service for ~3.5 s after opening and would stop a run started
+  it goes back to the home screen after 30 s.
+  If sync is on but stuck (does not answer the `echo` ping for 2 checks, or no "✅ Connected" for 10 min while the
+  phone has internet) it kills the app process; Android brings the service back and sync restarts. Kills are spaced
+  0, 30, 60, 120 min while it stays stuck (counter in SharedPreferences `auto_sync_watchdog`, reset on connect).
+  It also asks Android to rebind the OTP notification listener if it got detached. The app UI checks for a live service for ~3.5 s after opening and would stop a run started
   in that window, so the headless start is delayed by 10 s.
 - `OtpNotificationListener.kt` + `OtpExtractor.kt`: notification-access service. Only for the default SMS app:
   if the SMS contains a one-time code it copies it to the clipboard (marked sensitive) and hands it straight to sync
@@ -33,6 +37,8 @@ All in `ClipCascade_Mobile/src/android/app/src/main/java/com/clipcascade/` plus 
   password in `private/keystore-password.txt`. Back it up: without it, updates need an uninstall first.
   `cd ClipCascade_Mobile/src/android && ./gradlew assembleRelease -PMYAPP_UPLOAD_STORE_FILE=<jks> -PMYAPP_UPLOAD_KEY_ALIAS=simone -PMYAPP_UPLOAD_STORE_PASSWORD=<pw> -PMYAPP_UPLOAD_KEY_PASSWORD=<pw>`
   → `app/build/outputs/apk/release/app-release.apk`.
+- **`scripts/install-android.sh`** does all of the below (build, `install -r`, every grant and service);
+  `--no-build` to only install and grant.
 - Install over ADB (wireless, phone Pixel 9). A different signature than the official app needs an uninstall first
   (login and permissions are lost). After installing give:
   - `pm grant com.clipcascade android.permission.READ_LOGS` and `...POST_NOTIFICATIONS`
