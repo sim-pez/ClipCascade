@@ -25,6 +25,17 @@ module.exports = async data => {
         }
       }
     }
+    // Started by the accessibility helper: the user's intent is what counts,
+    // not the relaunch_on_boot setting.
+    if (data && data['event'] === 'ACCESSIBILITY_START') {
+      if ((await enableForegroundService()) === 'true') {
+        await setDataInAsyncStorage('wsStatusMessage', '');
+        const result = await StartForegroundService();
+        if (result[0] === false) {
+          throw result[1];
+        }
+      }
+    }
   } catch (e) {
     console.error('Error in Headless JS Task:', e);
   }

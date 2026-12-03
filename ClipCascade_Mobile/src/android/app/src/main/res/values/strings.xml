@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">ClipCascade</string>
+    <string name="auto_sync_accessibility_description">Restarts clipboard sync by itself after a reboot, accepts the log access dialog for ClipCascade and nothing else.</string>
 </resources>
